@@ -1,6 +1,6 @@
 {
     "name": "@airtable/hello-world-typescript-interface-extension",
-    "version": "0.0.12",
+    "version": "0.1.0",
     "description": "A typescript version of a hello world app",
     "author": "",
     "license": "MIT",
@@ -9,7 +9,7 @@
         "typecheck": "tsc --noEmit"
     },
     "dependencies": {
-        "@airtable/blocks": "interface-alpha",
+        "@airtable/blocks": "latest",
         "react": "^19.1.0",
         "react-dom": "^19.1.0"
     },
@@ -20,14 +20,11 @@
         "@typescript-eslint/eslint-plugin": "^8.32.0",
         "@typescript-eslint/parser": "^8.32.0",
         "autoprefixer": "^10.4.20",
-        "css-loader": "^6.11.0",
         "eslint": "^9.26.0",
         "eslint-plugin-react": "^7.37.5",
         "eslint-plugin-react-hooks": "^5.2.0",
         "globals": "^16.0.0",
         "postcss": "^8.4.49",
-        "postcss-loader": "^8.1.1",
-        "style-loader": "^3.3.4",
         "tailwindcss": "^3.4.17",
         "typescript": "^5.8.3",
         "typescript-eslint": "^8.32.0"

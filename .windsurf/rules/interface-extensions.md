@@ -1,5 +1,5 @@
 ---
-description: Airtable Interface Extensions development (v0.3.0, 2025-10-20)
+description: Airtable Interface Extensions development (v0.4.0, 2026-12-04)
 trigger: always_on
 ---
 
@@ -10,9 +10,11 @@ UI to serve a specific need or use case.
 
 - The ONLY two import paths are `@airtable/blocks/interface/ui` and
   `@airtable/blocks/interface/models`
-- Import Airtable Blocks SDK hooks and functions (like `initializeBlock`, `useBase`, `useRecords`,
-  `useCustomProperties`, `useColorScheme` and `expandRecord`) from '@airtable/blocks/interface/ui'
-  NOT '@airtable/blocks/ui'
+
+* Import Airtable Blocks SDK hooks and functions (like `initializeBlock`, `useBase`, `useRecords`,
+  `useDefineCustomProperties`, `useCustomProperties`, `useColorScheme`, `useSearchParams` and
+  `expandRecord`) from '@airtable/blocks/interface/ui' NOT '@airtable/blocks/ui'
+
 - Import the `FieldType` enum from '@airtable/blocks/interface/models' NOT '@airtable/blocks/models'
     - Always import and use this enum when comparing field types. NEVER compare field.type against a
       string literal.
@@ -43,6 +45,9 @@ UI to serve a specific need or use case.
     2. Calling
        `const base = useBase(); const table = base.getTableById(tableId); const records = useRecords(table);`
        or use custom properties to let users select tables (recommended)
+- Record data loads dynamically in v3+. `useRecords` fetches data when the component that calls it
+  renders, and only the fields and records you request. See <dynamic_record_loading> for how to
+  narrow queries and load multiple tables in parallel.
 - When accessing tables, use custom properties (recommended) or `base.getTableById(tableId)` if you
   know the table ID (see <reasoning_about_tables> and <working_with_multiple_tables> sections for
   best practices)
@@ -63,6 +68,66 @@ UI to serve a specific need or use case.
 - Airtable records returned by `useRecords(table)` may change without warning at any time, whether
   because records were created, edited or deleted, or the user's permissions were updated.
   </reading_airtable_data>
+
+<dynamic_record_loading>
+
+- Starting with v3, the SDK loads record data dynamically: `useRecords` fetches data when the
+  component that calls it renders, and only the fields and records you ask for. Extensions with
+  multiple pages only pay for the data each page uses.
+- `useRecords(table)` loads every field and record that the properties panel makes available for
+  that table. To narrow the query, pass an options object as the second argument:
+    - `fields`: an array of `Field` objects to load. Only these fields are loaded; reading a cell
+      value for a field that wasn't included throws.
+    - `records`: an array of record IDs to load. Useful for detail views, where you want every field
+      on one record instead of a few fields on every record.
+    - `fields` and `records` can be combined to load a specific set of fields for a specific set of
+      records.
+- `useRecords` can't be called conditionally. Pass `null` instead: `useRecords(null)` returns `null`
+  rather than throwing.
+- Pass an array to `useRecords` to load several tables or query results in parallel under a single
+  suspend: `const [milestones, holidays] = useRecords([milestonesTable, holidaysTable]);`
+    - Each entry can be a `Table`, a `RecordQueryResult`, or `null`. The returned array preserves
+      positions, with `null` entries coming back as `null`.
+    - Per-query options aren't accepted in the array form. Build the query with
+      `table.selectRecords(opts)` and pass that instead:
+      `useRecords([tasksTable.selectRecords({fields: [nameField]}), projectsTable, selectedProjectId ? projectsTable.selectRecords({records: [selectedProjectId]}) : null])`.
+- Several separate `useRecords` calls in the same component load sequentially, because each call
+  suspends before the next one runs. Use the array form, or put each query in its own component with
+  its own Suspense boundary, to load them in parallel.
+- `useRecords` suspends until data is ready. Every extension has a top-level Suspense boundary, so
+  loading works without extra code. Wrap a component in your own `<Suspense fallback={...}>` for a
+  localized loading UI.
+- To read linked records, call `record.selectLinkedRecordsFromCell(field, {fields})` and pass the
+  resulting `LinkedRecordsQueryResult` to `useRecords`. The query updates when the source cell's
+  links change or the linked records change.
+- Outside React, use `table.selectRecordsAsync(opts?)` or
+  `record.selectLinkedRecordsFromCellAsync(field, opts?)` and call `unloadData()` on the query
+  result when you're done.
+- Example of loading specific fields:
+
+```
+import {useRecords} from '@airtable/blocks/interface/ui';
+
+function TaskList({tasksTable, nameField, statusField}) {
+    // nameField and statusField come from custom properties.
+    // Load only these fields for every record in the table.
+    const records = useRecords(tasksTable, {
+        fields: [nameField, statusField],
+    });
+
+    return (
+        <ul>
+            {records.map((record) => (
+                <li key={record.id}>
+                    {record.getCellValueAsString(nameField)} — {record.getCellValueAsString(statusField)}
+                </li>
+            ))}
+        </ul>
+    );
+}
+```
+
+</dynamic_record_loading>
 
 <editing_airtable_data>
 
@@ -94,6 +159,31 @@ UI to serve a specific need or use case.
     - Use the `filterString` property to search for record values based on user input. An empty
       `filterString` parameter will return an initial set of results that the user can then filter
       down.
+- To upload files as attachments to a `MULTIPLE_ATTACHMENTS` field, use
+  `table.uploadAttachmentBlobsToRecordAsync(recordOrRecordId, fieldOrFieldIdOrFieldName, files: ReadonlyArray<{blob: Blob; filename?: string}>) => Promise<void>`.
+  This uploads raw `Blob` or `File` objects directly, without a public URL.
+    - Check `table.hasPermissionToUploadAttachmentBlobs(record, field)` BEFORE uploading, or use
+      `table.checkPermissionsForUploadAttachmentBlobs(record, field)` to get a `reasonDisplayString`
+      to show the user. The field must be an attachment field.
+    - Files are uploaded one at a time, in order, and appended to the existing attachments. If one
+      fails, earlier files stay attached, later files are not uploaded, and the error identifies the
+      failed file.
+    - `filename` is optional. Without it, a `File`'s own `name` is used, or `'attachment'` if it has
+      none.
+- Example of uploading attachment blobs:
+
+```
+async function uploadFiles(table, record, attachmentField, files) {
+    if (table.hasPermissionToUploadAttachmentBlobs(record, attachmentField)) {
+        await table.uploadAttachmentBlobsToRecordAsync(
+            record,
+            attachmentField,
+            files.map((file) => ({blob: file})),
+        );
+    }
+}
+```
+
 - To delete records, use
   `table.deleteRecordAsync(recordOrRecordId: Record | RecordId) => Promise<void>` for one record or
   `table.deleteRecordsAsync(recordsOrRecordIds: ReadonlyArray<Record | RecordId>) => Promise<void>`
@@ -142,15 +232,24 @@ UI to serve a specific need or use case.
 
 - Custom properties allow Airtable builders to configure properties of the Interface Extension on
   each Interface page it is used on
-- ALWAYS use custom properties to define required fields from the underlying Airtable data. DO NOT
-  hard-code field names/ids into the source code. Make sure to provide a reasonable `defaultValue`.
-  Also make sure to provide `possibleValues` containing fields of the appropriate type(s).
-- To define custom properties:
-    1. Import the `useCustomProperties` hook from `@airtable/blocks/interface/ui`.
-    2. Define your properties in a function. This function receives the current `base` and returns
-       an array of `BlockPageElementCustomProperty` objects.
+- ALWAYS use custom properties to define required fields and tables from the underlying Airtable
+  data. DO NOT hard-code field names/ids into the source code. Make sure to provide a reasonable
+  `defaultValue`. For field properties, also provide a `shouldFieldBeAllowed` function that returns
+  a boolean indicating whether the field should be allowed.
+- Use `useDefineCustomProperties` (preferred) to define and read custom properties:
+    1. Import the `useDefineCustomProperties` hook from `@airtable/blocks/interface/ui`.
+    2. Pass a function that receives the current `base` and a `define` function. Call `define` once
+       per property. Each call returns that property's current value immediately, so a later
+       property can use the value of an earlier one.
+    3. Return whatever your component needs from the function, usually an object of property values.
+    4. `useDefineCustomProperties` returns an object with:
+        - `value`: whatever your function returned.
+        - `errorState`: if not `null`, contains an `error` from trying to set up custom properties.
+    - The function runs on every render, so write it inline and read props and state directly. It
+      doesn't need a stable identity, so you don't need `useCallback`.
+    - `define` accepts these property types:
         ```
-        type BlockPageElementCustomProperty = {key: string; label: string} & (
+        type DefineCustomPropertyOptions = {key: string; label: string} & (
             | {type: 'boolean'; defaultValue: boolean}
             | {type: 'string'; defaultValue?: string}
             | {
@@ -160,7 +259,7 @@ UI to serve a specific need or use case.
                 }
             | {
                 type: 'field';
-                table: Table;
+                table: Table | null; // If null, the property is hidden from the properties panel.
                 shouldFieldBeAllowed?: (field: {id: FieldId; config: FieldConfig}) => boolean; // If not provided, all fields in the table will be shown in the dropdown.
                 defaultValue?: Field;
                 }
@@ -170,137 +269,157 @@ UI to serve a specific need or use case.
                 }
             );
         ```
-    3. Important: wrap the function in `useCallback` or define it outside of the component. This
-       ensures a stable identity, which is important for memoization and for subscribing to schema
-       changes correctly.
-    4. Call `useCustomProperties` with your function. It returns an object with:
-        - `customPropertyValueByKey`: a mapping of each property's key to its current value.
-        - `errorState`: if present, contains an error from trying to set up custom properties.
+    - Skip a `define` call (for example, inside an `if`) to hide that property from the properties
+      panel. This is how you show a setting only when it applies. A `field` property whose `table`
+      is `null` is also hidden and returns `null`, which makes it easy to show a field picker only
+      after a table has been picked.
+    - Call `define` once per `key`, synchronously inside the function. Calling it twice with the
+      same key, or after the function has returned, throws an error.
+- `useCustomProperties` is the older hook and is still supported. It takes a function that receives
+  `base` and returns an array of `BlockPageElementCustomProperty` objects, and returns
+  `customPropertyValueByKey` instead of `value`. It only re-evaluates definitions when the schema
+  changes, so one property can't use another property's value, and it needs a stable function
+  identity (wrap it in `useCallback` or define it outside the component). Use
+  `useDefineCustomProperties` for new extensions; existing extensions can keep using
+  `useCustomProperties` without changes.
 - Custom properties should be used to define values that are required for the Interface Extension to
   work at all
 - Custom properties should be used to define required fields from the underlying Airtable data, to
   avoid hard-coding field names into the code of the Interface Extension
     - Make it easier for builders configuring the custom properties by filtering to only show fields
-      with the relevant type (e.g. single select fields, number fields). To do this, within your
-      function that is passed to `useCustomProperties`, access the current table using
-      `base.getTableById(tableId)` or custom properties and filter the table's fields by field type
-      using the `FieldType` enum. Pass the filtered fields into the `possibleValues` array parameter
-      of the custom property
-    - If the prompt includes specific named fields, check that if these fields exist in the current
+      with the relevant type (e.g. single select fields, number fields). To do this, pass a
+      `shouldFieldBeAllowed` function that checks `field.config.type` against the `FieldType` enum.
+    - If the prompt includes specific named fields, check that these fields exist in the current
       table by comparing to the `name` property of the values in the `table.fields` array. If any of
       the named fields do exist, pass their `Field` objects into the `defaultValue` parameter of the
-      custom property
+      custom property.
 - ONLY show instructions to configure custom properties in the Interface Extension's UI when those
   custom properties do not have values set for the current page
-- Here is an example of how to use custom properties to avoid hard-coding fields:
+- Here is an example of how to use `useDefineCustomProperties` to avoid hard-coding fields:
 
 ```
-import {useCustomProperties} from '@airtable/blocks/interface/ui';
+import {useDefineCustomProperties} from '@airtable/blocks/interface/ui';
 import {FieldType} from '@airtable/blocks/interface/models';
 
-function getCustomProperties(base: Base) {
-    // For single-table extensions, you can use base.tables[0] in the custom properties setup function
-    const table = base.tables[0];
-    const isNumberField = (field: {id: FieldId, config: FieldConfig}) => field.config.type === FieldType.NUMBER;
-    const numberFields = table.fields.filter(isNumberField);
-    const defaultXAxis = numberFields[0];
-    const defaultYAxis = numberFields[1];
-    return [
-        {
-            key: 'title',
-            label: 'Title',
-            type: 'string',
-            defaultValue: 'Chart',
-        },
-        {
+function MyApp() {
+    const {value, errorState} = useDefineCustomProperties((base, define) => {
+        // For single-table extensions, you can use base.tables[0] here.
+        const table = define({
+            type: 'table',
+            key: 'table',
+            label: 'Table',
+            defaultValue: base.tables[0],
+        });
+        const isNumberField = (field: {id: FieldId; config: FieldConfig}) =>
+            field.config.type === FieldType.NUMBER;
+        const xAxis = define({
+            type: 'field',
             key: 'xAxis',
             label: 'X-axis',
-            type: 'field',
             table,
             shouldFieldBeAllowed: isNumberField,
-            defaultValue: defaultXAxis,
-        },
-        {
+        });
+        const yAxis = define({
+            type: 'field',
             key: 'yAxis',
             label: 'Y-axis',
-            type: 'field',
             table,
             shouldFieldBeAllowed: isNumberField,
-            defaultValue: defaultYAxis,
-        },
-        {
+        });
+        const title = define({
+            type: 'string',
+            key: 'title',
+            label: 'Title',
+            defaultValue: 'Chart',
+        });
+        const color = define({
+            type: 'enum',
             key: 'color',
             label: 'Color',
-            type: 'enum',
             possibleValues: [
                 {value: 'red', label: 'Red'},
                 {value: 'blue', label: 'Blue'},
                 {value: 'green', label: 'Green'},
             ],
             defaultValue: 'red',
-        },
-        {
+        });
+        const showLegend = define({
+            type: 'boolean',
             key: 'showLegend',
             label: 'Show Legend',
-            type: 'boolean',
             defaultValue: true,
-        },
-    ];
-}
+        });
+        // Only shown in the properties panel when the legend is on.
+        const legendTitle = showLegend
+            ? define({
+                  type: 'string',
+                  key: 'legendTitle',
+                  label: 'Legend Title',
+                  defaultValue: 'Legend',
+              })
+            : null;
+        return {table, xAxis, yAxis, title, color, showLegend, legendTitle};
+    });
 
-function MyApp() {
-    const {customPropertyValueByKey, errorState} = useCustomProperties(getCustomProperties);
+    if (errorState) {
+        return <div>Couldn't set up custom properties: {errorState.error.message}</div>;
+    }
+
+    const {table, xAxis, yAxis, title, color, showLegend, legendTitle} = value;
 }
 ```
 
 - Here is an example of how to use table custom properties for multi-table Custom Elements:
 
 ```
-import {useCustomProperties} from '@airtable/blocks/interface/ui';
-import {FieldType} from '@airtable/blocks/interface/models';
-
-function getCustomProperties(base: Base) {
-    return [
-        {
-            key: 'projectsTable',
-            label: 'Projects Table',
-            type: 'table',
-            defaultValue: base.tables.find((table) => table.name.toLowerCase().includes('projects')),
-        },
-        {
-            key: 'tasksTable',
-            label: 'Tasks Table',
-            type: 'table',
-            defaultValue: base.tables.find((table) => table.name.toLowerCase().includes('tasks')),
-        },
-    ];
-}
+import {useDefineCustomProperties} from '@airtable/blocks/interface/ui';
 
 function MyApp() {
-    const {customPropertyValueByKey, errorState} = useCustomProperties(getCustomProperties);
-    const projectsTable = customPropertyValueByKey.projectsTable as Table;
-    const tasksTable = customPropertyValueByKey.tasksTable as Table;
+    const {value, errorState} = useDefineCustomProperties((base, define) => {
+        const projectsTable = define({
+            type: 'table',
+            key: 'projectsTable',
+            label: 'Projects Table',
+            defaultValue: base.tables.find((table) => table.name.toLowerCase().includes('projects')),
+        });
+        const tasksTable = define({
+            type: 'table',
+            key: 'tasksTable',
+            label: 'Tasks Table',
+            defaultValue: base.tables.find((table) => table.name.toLowerCase().includes('tasks')),
+        });
+        return {projectsTable, tasksTable};
+    });
+
+    if (errorState) {
+        return <div>Couldn't set up custom properties: {errorState.error.message}</div>;
+    }
+
+    const {projectsTable, tasksTable} = value;
 }
 ```
 
 - Here is an example of how to use custom properties to avoid hard-coding credentials:
 
 ```
-import {useCustomProperties} from '@airtable/blocks/interface/ui';
-
-function getCustomProperties(base: Base) {
-    return [
-        {
-            key: 'apiKey',
-            label: 'API Key',
-            type: 'string',
-            defaultValue: '',
-        },
-    ];
-}
+import {useDefineCustomProperties} from '@airtable/blocks/interface/ui';
 
 function MyApp() {
-    const {customPropertyValueByKey, errorState} = useCustomProperties(getCustomProperties);
+    const {value, errorState} = useDefineCustomProperties((base, define) => {
+        const apiKey = define({
+            type: 'string',
+            key: 'apiKey',
+            label: 'API Key',
+            defaultValue: '',
+        });
+        return {apiKey};
+    });
+
+    if (errorState) {
+        return <div>Couldn't set up custom properties: {errorState.error.message}</div>;
+    }
+
+    const {apiKey} = value;
 }
 ```
 
@@ -327,7 +446,50 @@ function MyApp() {
   to open Record Detail pages BEFORE showing UI that opens Record Detail pages.
 - Opening Record Detail pages directly is the preferred approach to show more detail about a
   specific record rather than using popovers or custom detail panes, unless specifically instructed
+- Use `openCommentsPanel(record)` from '@airtable/blocks/interface/ui' to open the native comments
+  panel for a record without expanding it; check `table.hasPermissionToOpenCommentsPanel()` before
+  showing UI that opens it.
+- Use `openRevisionHistory(record)` from '@airtable/blocks/interface/ui' to open the native revision
+  history panel for a record without expanding it; check
+  `table.hasPermissionToOpenRevisionHistory()` before showing UI that opens it.
   </record_detail_pages>
+
+<search_params>
+
+- Use `useSearchParams` from `@airtable/blocks/interface/ui` to read and write URL search params
+  scoped to this extension installation. This enables single-page-app-style routing and
+  deep-linkable state.
+- The hook returns an object with:
+    - `searchParams`: the current search params as a `Record<string, string>`.
+    - `setSearchParamsAsync`: a function to update the search params. It accepts either an object
+      (replaces all params) or an updater function (merges with the previous params) and returns a
+      Promise.
+- Param keys must contain only letters, digits, and underscores; values can contain any characters.
+  Namespacing per installation is handled automatically, so you only work with plain key-value
+  params.
+- The hook re-renders when search params change externally, such as browser back/forward navigation.
+- Example:
+
+```
+import {useSearchParams} from '@airtable/blocks/interface/ui';
+
+function MyApp() {
+    const {searchParams, setSearchParamsAsync} = useSearchParams();
+    const page = searchParams.page ?? 'home';
+
+    if (page === 'settings') {
+        return <Settings onBack={() => setSearchParamsAsync({page: 'home'})} />;
+    }
+
+    return (
+        <button onClick={() => setSearchParamsAsync({page: 'settings'})}>
+            Go to Settings
+        </button>
+    );
+}
+```
+
+</search_params>
 
 <third_party_libraries>
 
@@ -350,7 +512,7 @@ function MyApp() {
 
 <appearance>
 * Unless specifically instructed otherwise, use Tailwind for styling (no import needed).
-* Support both dark and light modes by using `prefers-color-scheme` CSS feature.
+* Support both dark and light modes. Airtable passes the user's Appearance setting (Light or Dark) to `prefers-color-scheme`, even when it differs from the user's system setting. The recommended approach is `prefers-color-scheme` in CSS.
     * If using Tailwind, use the `dark:` class prefixes to ensure dark mode is supported
     * If you need to check the appearance mode in JavaScript, import the `useColorScheme` hook which returns `{colorScheme: "dark" | "light"}`
 * If you need to include icons, use the @phosphor-icons/react library. When importing components from this library, always append the Icon suffix. For example, instead of importing `ArrowRight`, import `ArrowRightIcon`.
